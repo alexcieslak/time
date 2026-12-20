@@ -571,10 +571,12 @@ function cancelSpeech(){
   if(speech) speech.cancel();
   $('preview').textContent='Preview announcement';
 }
-function speak(ms,preview=false){
+const ios=/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+function speak(ms,preview=false,confirmation=''){
   if(!speech) return;
   cancelSpeech();
-  const u=new SpeechSynthesisUtterance(announcement(new Date(ms),!preview && !!context && prefs.markers && prefs.tone>0));
+  const u=new SpeechSynthesisUtterance(confirmation || announcement(new Date(ms),!preview && !!context && prefs.markers && prefs.tone>0));
   const voice=voices.find(v=>v.voiceURI===prefs.voice)||voices[0];
   if(voice) u.voice=voice;
   u.lang=voice?.lang||'en-CA';
@@ -701,6 +703,25 @@ function resumeAudio(){
   if(!context||!enabled) return;
   context.resume().catch(()=>{ if(enabled) audioState(); });
 }
+// On iOS, start both playback systems within the user gesture. A silent
+// buffer starts the output without creating an off-beat time marker.
+function prepareOutput(){
+  if(!context || context.state==='closed'){
+    context=new AudioEngine({latencyHint:'interactive'});
+    context.onstatechange=audioState;
+  }
+  resumeAudio();
+  if(ios && context.createBufferSource){
+    const source=context.createBufferSource();
+    source.buffer=context.createBuffer(1,128,context.sampleRate);
+    source.connect(context.destination);
+    source.onended=()=>source.disconnect();
+    source.start();
+    setTimeout(()=>{
+      if(enabled && context.state!=='running') audioState();
+    },1000);
+  }
+}
 function setSignal(on){
   enabled=on;
   $('master').checked=enabled;
@@ -711,19 +732,18 @@ function setSignal(on){
   cancelSpeech();
   previousWall=lastSpoken=0;
   if(AudioEngine) toneIssue='';
+  if(ios && navigator.audioSession){
+    try { navigator.audioSession.type=enabled?'playback':'auto'; } catch {}
+  }
   if(enabled){
     if(AudioEngine){
-      try {
-        if(!context || context.state==='closed'){
-          context=new AudioEngine({latencyHint:'interactive'});
-          context.onstatechange=audioState;
-        }
-        resumeAudio();
-      } catch { toneIssue='This browser could not start audio tones.'; }
+      try { prepareOutput(); }
+      catch { toneIssue='This browser could not start audio tones.'; }
     }
     poll();
     armSpeech();
-  } else if(context?.state==='running') context.suspend().catch(()=>{});
+    if(ios && prefs.spoken) speak(Date.now(),false,'Signal on.');
+  } else if(context && context.state!=='closed') context.suspend().catch(()=>{});
   showStatus();
 }
 $('signal').onclick=()=>setSignal(!enabled);
